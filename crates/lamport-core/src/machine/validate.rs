@@ -241,6 +241,14 @@ pub fn validate(m: &Machine) -> Report {
     let mut prev_bw: Option<(String, f64)> = None;
     for (i, t) in d.tiers.iter().enumerate() {
         let at = format!("device.tiers[{i}]");
+        if let Some(p) = &t.pool
+            && !m.topology.iter().any(|l| l.level == p.per)
+        {
+            c.error(
+                format!("{at}.pool.per"),
+                format!("{:?} is not a topology level", p.per),
+            );
+        }
         if !tier_names.insert(t.name.as_str()) {
             c.error(
                 format!("{at}.name"),

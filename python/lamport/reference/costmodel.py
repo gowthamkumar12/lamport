@@ -26,10 +26,12 @@ from lamport.reference.layers import (
     ModelLayers,
     Tensor,
     kv_read_bytes,
+    kv_stored_share,
     prefill_pairs,
     read_tokens,
     shard_factor,
     stored_bytes,
+    stored_factor,
 )
 
 FloatArray = npt.NDArray[np.float64]
@@ -249,6 +251,15 @@ class MachineView:
         if isinstance(devs, dict):
             return min(self.devices_per(devs["per"]), plan_devices)
         return min(len(devs), plan_devices)
+
+    def pool_sharers(self, tier: str, tp: int) -> int:
+        """TP peers storing into one copy of a pooled tier (``pool: {per: card}``): a group and
+        a unit of ``u`` devices share ``gcd(tp, u)`` of them, groups filling units innermost
+        first; 1 for a tier of the device's own (cost-model.md section 14)."""
+        pool = self.tiers[tier].get("pool")
+        if not pool:
+            return 1
+        return math.gcd(max(tp, 1), max(self.devices_per(pool["per"]), 1))
 
     def devices_per(self, level: str) -> int:
         """Devices in one unit of the named topology level."""
@@ -538,6 +549,9 @@ class CostModel:
         r = max(range(plan.dp), key=lambda i: (rank_tokens[i], float(np.sum(rank_ctx[i]))))
         return rank_ctx[r], rank_tokens[r], t_ep
 
+    def _sharers(self, tier: str, plan: Plan) -> int:
+        return self.mv.pool_sharers(tier, plan.tp)
+
     def _weights_bound(self) -> bool:
         return self.mv.cost_kind == "in_memory_compute" and bool(
             self.mv.m["device"].get("weights_bound_to_compute")
@@ -561,9 +575,17 @@ class CostModel:
                "row": lambda i, o: i / tp + o, "rep": lambda i, o: i + o}  # fmt: skip
         return float(plan.lora["rank"] * sum(per[s](i, o) for i, o, s in layer.lora))
 
-    def lora_stored_bytes(self, layer: Layer, plan: Plan) -> float:
-        """The preallocated adapter slots of ``layer`` on one device (BF16)."""
-        return (plan.lora["adapters"] if plan.lora else 0) * self.lora_elements(layer, plan) * 2
+    def lora_stored_bytes(self, layer: Layer, plan: Plan, s: int = 1) -> float:
+        """The preallocated adapter slots of ``layer`` charged to one device (BF16); in a pooled
+        tier shared by ``s`` TP peers, unsplit and KV-head parts once per copy."""
+        if not plan.lora:
+            return 0.0
+        tp = plan.tp
+        kv_share = kv_stored_share(layer, tp, s) if layer.kv_heads else 1.0 / s
+        per = {"col": lambda i, o: i / s + o / tp, "kv": lambda i, o: i / s + o * kv_share,
+               "row": lambda i, o: i / tp + o / s, "rep": lambda i, o: (i + o) / s}  # fmt: skip
+        elems = plan.lora["rank"] * sum(per[sh](i, o) for i, o, sh in layer.lora)
+        return float(plan.lora["adapters"] * elems * 2)
 
     def lora_read_bytes(self, layer: Layer, plan: Plan, requests: float) -> float:
         """Adapter bytes a step reads: one slot per distinct adapter, at most one per request."""
@@ -793,14 +815,13 @@ class CostModel:
         """Weight bytes of one layer held by one device, per tier (first EP device for experts)."""
         wb = fmt_bytes(plan.weight_format)
         used = {t: 0.0 for t in self.mv.tier_order}
-        lora = self.lora_stored_bytes(layer, plan)
         for tier, f in self._fractions(plan, "attn_qkv", layer.index).items():
-            used[tier] += lora * f
+            used[tier] += self.lora_stored_bytes(layer, plan, self._sharers(tier, plan)) * f
         for t in layer.tensors:
             if t.shard != "expert":
-                b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb
                 for tier, f in self._fractions(plan, t.cls, layer.index).items():
-                    used[tier] += b * f
+                    s = self._sharers(tier, plan)
+                    used[tier] += t.params * t.count * stored_factor(t, layer, plan.tp, s) * wb * f
                 continue
             assert layer.moe is not None
             ep = self._ep_size(plan)
@@ -840,10 +861,10 @@ class CostModel:
             for layer in layers:
                 for tier, b in self._layer_weight_bytes(layer, plan).items():
                     used[tier] += b
-                kv = plan.groups_in_flight * stored_bytes(layer, ranks, state, kvb, sb)
-                kv *= self._kv_share(layer, plan)
+                raw = plan.groups_in_flight * stored_bytes(layer, ranks, state, kvb, sb)
                 for tier, f in self._fractions(plan, "kv", layer.index).items():
-                    used[tier] += kv * f
+                    share = kv_stored_share(layer, plan.tp, self._sharers(tier, plan))
+                    used[tier] += raw * share * f
             heads = (["embedding"] if s == 0 else []) + (
                 ["lm_head"] if s == last and not (self.model.tied and plan.pp == 1) else []
             )

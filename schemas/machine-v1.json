@@ -650,6 +650,17 @@
           "description": "Access path id.",
           "type": "string"
         },
+        "pool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PerUnit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tier is one memory per unit of a topology level (written `{per: card}`), shared by\nthat unit's devices: `capacity_bytes` is the device's even share of it, and bytes the\ndevices of one tensor-parallel group in the unit would each hold a copy of (replicated\ntensors, replicated KV heads) are stored once (`cost-model.md` §14). Absent: the tier is\nthe device's own."
+        },
         "read_bytes_per_s": {
           "anyOf": [
             {

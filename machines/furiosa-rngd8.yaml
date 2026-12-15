@@ -4,7 +4,10 @@
 # or 4 inside one card (forums.furiosa.ai/t/551), so plans here use its TP units directly (#109).
 # Figures per PE are per-chip totals / 8 (checked by vendor_totals), except HBM bandwidth: the
 # card's 1.5 TB/s is one shared node of all 8 PEs (card_hbm), and each PE may draw all of it.
-# How the PEs actually share it is not published; that and the PE-to-PE link are assumed.
+# The card's 48 GB is likewise one pool (hbm tier, pool: card): tensors and KV heads the PEs of
+# one card would each copy are stored once per card (cost-model.md section 14). How the PEs
+# actually share HBM, and whether Furiosa-LLM replicates KV heads across the PEs of a card, is
+# not published; both, and the PE-to-PE link, are assumed.
 # Link figures within a switch from FuriosaAI's forum reply (2026-12-15). Built from public
 # documentation (FuriosaAI developer docs, rngd-server page, Hot Chips 2024 slides; read
 # 2026-12-11). Not checked against hardware: calibrate before use.
@@ -45,7 +48,8 @@ device:                         # one PE
       capacity_bytes: 6GB
       kv_formats: [bf16, fp8]
       uses: [weights, kv, scratch]
-      source: {ref: "48 GB HBM3 per chip, 2 stacks (developer.furiosa.ai/latest/en/overview/rngd.html) / 8 PEs", confidence: vendor_doc}
+      pool: {per: card}
+      source: {ref: "48 GB HBM3 per chip, 2 stacks (developer.furiosa.ai/latest/en/overview/rngd.html) / 8 PEs. One memory per card shared by its 8 PEs (pool: card): a tensor or KV head the PEs of a card would each hold is stored once per card. Not published: FuriosaAI documents HBM per chip, not per PE, and does not say whether Furiosa-LLM replicates KV heads across the PEs of one card (assumed; the per-PE split is the published_check --pe-hbm sensitivity)", confidence: assumed}
   compute:
     peak_flops_per_s: {bf16: 32e12, fp8: 64e12, int8: 64e12, int4: 128e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}

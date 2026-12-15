@@ -281,6 +281,13 @@ pub struct Tier {
     pub kv_formats: Vec<NumFormat>,
     /// What the tier may hold; non-empty.
     pub uses: Vec<Use>,
+    /// The tier is one memory per unit of a topology level (written `{per: card}`), shared by
+    /// that unit's devices: `capacity_bytes` is the device's even share of it, and bytes the
+    /// devices of one tensor-parallel group in the unit would each hold a copy of (replicated
+    /// tensors, replicated KV heads) are stored once (`cost-model.md` §14). Absent: the tier is
+    /// the device's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<PerUnit>,
     /// Source of these figures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,

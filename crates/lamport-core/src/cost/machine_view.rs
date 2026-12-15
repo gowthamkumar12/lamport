@@ -69,6 +69,23 @@ impl<'m> MachineView<'m> {
         tier.read_bytes_per_s.map_or(bw, |cap| bw.min(cap.get()))
     }
 
+    /// Devices of one tensor-parallel group of `tp` that store into the same copy of a pooled
+    /// tier (`Tier::pool`); 1 for a tier of the device's own. Groups fill units innermost first
+    /// ([`Self::level_for`]), so a group and a unit of `u` devices share `gcd(tp, u)` devices
+    /// whatever their alignment: `u` when the group spans whole units, `tp` when it fits in
+    /// one. Only TP peers count (DP ranks hold different requests). O(levels).
+    pub fn pool_sharers(&self, tier: &Tier, tp: u32) -> u32 {
+        let Some(p) = &tier.pool else {
+            return 1;
+        };
+        let u = self
+            .m
+            .devices_per(&p.per)
+            .and_then(|u| u32::try_from(u).ok())
+            .unwrap_or(1);
+        gcd(tp.max(1), u.max(1))
+    }
+
     /// Latency of a path in seconds.
     pub fn path_latency_s(&self, id: &str) -> f64 {
         self.path(id).latency_ns.get() * 1e-9
@@ -188,6 +205,13 @@ impl<'m> MachineView<'m> {
             "group of {n} devices exceeds the machine"
         )))
     }
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// A group split at a `link_per_unit` level ([`MachineView::unit_split`]).
