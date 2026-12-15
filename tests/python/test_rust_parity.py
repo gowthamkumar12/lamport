@@ -242,23 +242,36 @@ def test_rngd_pe_devices_parity(model: str, tp: int, dp: int, ep: bool) -> None:
         assert max(lc[2] for lc in rust["layers"]) > 0.0  # t_sync is charged
 
 
-def test_rngd_card_link_is_slower_than_flat() -> None:
-    """Across cards the all-reduce runs over one PCIe link per card, not one per PE: dropping
-    link_per_unit (every PE its own 54 GB/s link) must make TP 16 sync faster, never slower."""
+def test_rngd_tp_across_cards_is_two_level_all_reduce() -> None:
+    """Across cards the all-reduce runs in two levels (issue #109, cost-model.md §6): inside each
+    card over the PE-to-PE level, then across the cards over each card's one PCIe link. TP 16
+    on furiosa-rngd8 must cost exactly that, from the machine file's own figures, and more than
+    TP 8 inside one card."""
     m = ref_machine.load(ROOT / "machines" / "furiosa-rngd8.yaml")
     layers_ = layers.from_config(
-        "llama-3.1-70b",
-        json.loads((ROOT / "models" / "llama-3.1-70b" / "config.json").read_text("utf-8")),
+        "llama-3.1-8b",
+        json.loads((ROOT / "models" / "llama-3.1-8b" / "config.json").read_text("utf-8")),
     )
-    flat = json.loads(json.dumps(m))
-    for lv in flat["topology"]:
-        lv.pop("link_per_unit", None)
-    plan = Plan(tp=16, weight_format="fp8", default_placement={"hbm": 1.0})
-    state = State(contexts=np.array([2048.0] * 32))
-    split = CostModel(layers_, m).step(plan, state)
-    plain = CostModel(layers_, flat).step(plan, state)
-    sync = lambda r: sum(lc.t_sync for lc in r.layers)  # noqa: E731
-    assert sync(split) > sync(plain) > 0.0
+    state = State(contexts=np.array([1024.0] * 8))
+
+    def sync(tp: int) -> float:
+        plan = Plan(tp=tp, weight_format="fp8", default_placement={"hbm": 1.0})
+        r = CostModel(layers_, m).step(plan, state)
+        assert r.feasible, r.notes
+        return float(sum(lc.t_sync for lc in r.layers))
+
+    card, switch = m["topology"][0], m["topology"][1]
+    assert switch["link_per_unit"]
+
+    def ar(nbytes: float, n: int, lvl: dict[str, Any]) -> float:
+        alpha, beta = float(lvl["hop_ns"]) * 1e-9, float(lvl["bytes_per_s"])
+        ring = 2 * (n - 1) * alpha + 2 * (n - 1) / n * nbytes / beta
+        return min(ring, alpha + (n - 1) * nbytes / beta)
+
+    nbytes = 8 * 4096 * 2  # 8 decode tokens x hidden 4096 x BF16 activations
+    per_layer = 2 * (ar(nbytes, 8, card) + ar(nbytes, 2, switch))  # attention + FFN
+    assert sync(16) == pytest.approx(len(layers_.layers) * per_layer, rel=1e-9)
+    assert sync(16) > sync(8) > 0.0
 
 
 ALTERNATING = {

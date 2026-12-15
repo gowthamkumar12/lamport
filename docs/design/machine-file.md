@@ -90,12 +90,15 @@ topology:
 - add an innermost `card` level for PE-to-PE traffic inside the chip;
 - set `link_per_unit: true` on the next level out, so its `bytes_per_s` is the one link of each card, shared by the card's PEs. A group spanning several cards all-reduces inside each card first, then across cards over that link (`cost-model.md` §6). It can't be combined with `link_bytes_per_s`, and can't go on the innermost level;
 - put memory the card's PEs share in a shared node with `devices: {per: card}`: one copy per card, shared by that card's devices, listed in the path's `via`;
+- if the card's memory is one pool its PEs share, add `pool: {per: card}` to the tier: `capacity_bytes` is still each PE's even share, but a tensor or KV head the PEs of one TP group would each copy is stored once per card (`cost-model.md` §14);
 - write `vendor_totals` per card, so the per-PE figures are checked against the chip's.
 ```yaml
 device_count: 64
 device:                                  # one PE
   paths:
     - {id: hbm, read_bytes_per_s: 1.5TB/s, via: [card_hbm]}   # a PE may draw the whole card's
+  tiers:
+    - {name: hbm, kind: hbm, path: hbm, capacity_bytes: 6GB, uses: [weights, kv, scratch], pool: {per: card}}
 topology:
   - {level: card,   devices: 8, bytes_per_s: 256GB/s, hop_ns: 500}
   - {level: switch, devices: 4, bytes_per_s: 54GB/s,  hop_ns: 2000, link_per_unit: true}

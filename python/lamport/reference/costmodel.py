@@ -265,7 +265,7 @@ class MachineView:
         """Devices in one unit of the named topology level."""
         n = 1
         for lvl in self.m["topology"]:
-            n *= lvl["devices"]
+            n *= int(lvl["devices"])
             if lvl["level"] == level:
                 return n
         raise ValueError(f"{level!r} is not a topology level")

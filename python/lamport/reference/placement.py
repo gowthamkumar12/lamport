@@ -179,10 +179,10 @@ class _Milp:
                 if s == 1:
                     row.append(lt.stored)
                     continue
-                key = (dataclasses.replace(layer, index=0), s)
-                if key not in memo:
-                    memo[key] = layer_stored(cm, layer, plan, state, s)
-                row.append(memo[key])
+                pkey = (dataclasses.replace(layer, index=0), s)
+                if pkey not in memo:
+                    memo[pkey] = layer_stored(cm, layer, plan, state, s)
+                row.append(memo[pkey])
             self.stored.append(row)
         self.nl, self.nc, self.nt, self.npath = (
             len(self.layers), len(CLASSES), len(self.tiers), len(self.paths),

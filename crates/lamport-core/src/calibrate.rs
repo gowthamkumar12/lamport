@@ -479,7 +479,9 @@ fn exclusive_nodes<'m>(m: &'m Machine, path: &str) -> Vec<&'m str> {
             .paths
             .iter()
             .any(|q| q.id != path && q.via.iter().any(|v| v == id))
-            || m.shared_stores.iter().any(|s| s.via.iter().any(|v| v == id))
+            || m.shared_stores
+                .iter()
+                .any(|s| s.via.iter().any(|v| v == id))
     };
     p.via
         .iter()

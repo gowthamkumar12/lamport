@@ -78,6 +78,22 @@ def _num(summary: Mapping[str, Any], key: str) -> float | None:
     return None if v is None else float(v)
 
 
+def _skip_reason(rec: Mapping[str, Any]) -> str | None:
+    """Why a furiosa-perf record can't be a corpus point, or None if it can."""
+    summary = rec.get("summary") or {}
+    point = rec.get("point") or {}
+    if rec.get("client") != "vllm-bench" or rec.get("kind") != "baseline":
+        return f"not a fixed-length baseline point ({rec.get('client')})"
+    if not summary.get("ok"):
+        return f"invalid ({summary.get('fail_reason')})"
+    isl, osl = point.get("random-input-len"), point.get("random-output-len")
+    if not (isl and osl and point.get("max-concurrency")) or point.get("random-mm-bucket-config"):
+        return "not a text generation point"
+    if str(rec.get("backend")) not in _BACKEND_ENGINE:
+        return f"unknown backend {rec.get('backend')!r}"
+    return None
+
+
 def furiosa_perf(
     paths: Iterable[str | Path],
     *,
@@ -111,21 +127,13 @@ def furiosa_perf(
         where = str(f)
         summary = rec.get("summary") or {}
         point = rec.get("point") or {}
-        if rec.get("client") != "vllm-bench" or rec.get("kind") != "baseline":
-            skipped.append(f"{where}: not a fixed-length baseline point ({rec.get('client')})")
+        reason = _skip_reason(rec)
+        if reason:
+            skipped.append(f"{where}: {reason}")
             continue
-        if not summary.get("ok"):
-            skipped.append(f"{where}: invalid ({summary.get('fail_reason')})")
-            continue
-        isl, osl = point.get("random-input-len"), point.get("random-output-len")
-        conc = point.get("max-concurrency")
-        if not (isl and osl and conc) or point.get("random-mm-bucket-config"):
-            skipped.append(f"{where}: not a text generation point")
-            continue
-        engine = _BACKEND_ENGINE.get(str(rec.get("backend")))
-        if engine is None:
-            skipped.append(f"{where}: unknown backend {rec.get('backend')!r}")
-            continue
+        isl, osl = point["random-input-len"], point["random-output-len"]
+        conc = point["max-concurrency"]
+        engine = _BACKEND_ENGINE[str(rec.get("backend"))]
         hf_id = str(rec["model"])
         par = rec.get("parallel") or {}
         tp_cards = int(par.get("tp", rec.get("num_devices", 1)))

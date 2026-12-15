@@ -101,7 +101,7 @@ def test_card_tp_becomes_pe_tp(tmp_path: Path) -> None:
     rows, _ = importers.furiosa_perf(
         [run], machine="furiosa-rngd8", models=ROOT / "models", per_card=8
     )
-    assert {(r["tp"], r["pp"], r["dp"]) for r in rows} == {(16, 2, 1)}
+    assert {(r["tp"], r.get("pp", 1), r.get("dp", 1)) for r in rows} == {(16, 2, 1)}
     assert "TP 2 cards = 16 devices" in rows[0]["notes"]
     with pytest.raises(ValueError, match="per_card"):
         importers.furiosa_perf([run], machine="furiosa-rngd8", models=ROOT / "models", per_card=0)

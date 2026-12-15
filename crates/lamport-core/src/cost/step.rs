@@ -215,14 +215,10 @@ impl<'a> CostModel<'a> {
     }
 
     /// KV and recurrent-state bytes one layer keeps on one device of the busiest DP rank, per
-    /// in-flight group: its requests' (windowed) KV and one recurrent state each, plus the
-    /// prefill in progress.
-    fn stored_bytes(layer: &Layer, ranks: &[Vec<f64>], state: &State, plan: &Plan) -> f64 {
-        Self::rank_kv_bytes(layer, ranks, state, plan) * layer.kv_share(plan.tp)
-    }
-
-    /// The same, charged to one device of a pooled tier whose copy `s` devices of the TP group
-    /// share (`MachineView::pool_sharers`): each distinct KV head once (§14).
+    /// in-flight group (its requests' windowed KV, one recurrent state each, and the prefill in
+    /// progress), charged to a tier whose copy `s` devices of the TP group share
+    /// (`MachineView::pool_sharers`; `s = 1` for a device's own tier): each distinct KV head once
+    /// (§14).
     fn pooled_kv_bytes(
         layer: &Layer,
         ranks: &[Vec<f64>],

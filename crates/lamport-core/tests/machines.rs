@@ -74,7 +74,10 @@ fn rngd_unit_split_follows_the_card_level() {
     let m = rngd();
     let mv = lamport_core::cost::MachineView::new(&m);
     for n in [1, 2, 4, 8] {
-        assert!(mv.unit_split(n).unwrap().is_none(), "TP {n} stays inside one card");
+        assert!(
+            mv.unit_split(n).unwrap().is_none(),
+            "TP {n} stays inside one card"
+        );
     }
     let s = mv.unit_split(16).unwrap().unwrap();
     assert_eq!((s.g, s.k), (8, 2));
@@ -116,7 +119,11 @@ fn per_unit_fields_are_checked() {
             .iter()
             .any(|i| i.at == "shared_nodes[0].devices.per")
     );
-    let bad = text.replacen("    hop_ns: 500\n", "    hop_ns: 500\n    link_per_unit: true\n", 1);
+    let bad = text.replacen(
+        "    hop_ns: 500\n",
+        "    hop_ns: 500\n    link_per_unit: true\n",
+        1,
+    );
     assert_ne!(bad, text);
     let report = validate(&Machine::from_yaml_str(&bad).unwrap());
     assert!(
