@@ -1,10 +1,10 @@
 # Accuracy statement
 
-What Lamport's numbers can and cannot be trusted for, as of v0.3 (December 2026). The sources are the [headroom report](headroom-report.md), the [cost model](design/cost-model.md) and the test suite.
+What Lamport's numbers can and cannot be trusted for, as of v0.4 (December 2026). The sources are the [headroom report](headroom-report.md), the [cost model](design/cost-model.md) and the test suite.
 
 ## Short version
 
-- **Exact:** the mathematics. Parameter counts, the search and the placement are exact, and an independent reference implementation checks the cost model. The [exact parts](#exact) section has the details.
+- **Exact:** the mathematics. Parameter counts, the search and the placement are exact, and an independent reference implementation checks the cost model. The [exact parts](#exact-parts) section has the details.
 - **Not yet calibrated by default:** absolute speed. Uncalibrated, predicted times are 39–60% too optimistic against 1,116 published GPU measurements. Use uncalibrated predictions to **compare options on one machine**, not as promises of absolute speed.
 - **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–15% on five of six GPUs (29% on MI325X). On a model absent from the fit, it is 8–9% on H100 and H200, and 20–37% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 5–17%, down from 36–55%.
 - **Holds up for ranking:** the experiments' main findings survive the error sources measured so far, and differences within 10% are reported as ties, not wins.
@@ -143,6 +143,21 @@ RNGD has no calibration yet. `machines/furiosa-rngd8.yaml` is built from Furiosa
 Lamport is optimistic on RNGD, by about 1.1–2.4× against the current SDK. The range is wide because the posts don't give prompt and output lengths. The predictions span 1,024/1,024, 2,048/512 and 4,096/1,024 tokens, and at batch 32–64 the prompt work mixed into the steps decides most of the spread. Published ms/token is batch over output throughput, from rounded figures. The same hardware got 25–47% faster in one month of SDK releases, so RNGD's speed depends on the software as much as the chip, and a calibration holds only for the SDK version it was fitted on.
 
 These figures are not fitted: their conditions are incomplete. A calibration needs runs with known lengths. `lamport calibrate import --from furiosa-perf` turns furiosa-perf results into a corpus that `lamport calibrate public` fits ([design](design/public-calibration.md#importing-furiosa-perf-results)).
+
+## Tenstorrent Blackhole: against measured results
+
+Blackhole has no calibration yet. `machines/tenstorrent-p150x4.yaml` and `machines/tenstorrent-p300x2.yaml` are built from Tenstorrent's documentation. Their link figures are corrected from Tenstorrent's answers in [vllm-tt-plugin discussion #424](https://github.com/tenstorrent/vllm-tt-plugin/discussions/424). Collectives use tt-metal's measured all-reduce fit ([CCL_bandwidth.md](https://github.com/tenstorrent/tt-metal/blob/40428ff7be5b6a5aab83beba137c849561f7584d/tech_reports/CCLs/CCL_bandwidth.md)).
+
+tt-inference-server publishes measured results beside its theoretical targets ([model_performance_reference.json](https://github.com/tenstorrent/tt-inference-server/blob/9fd622e18121123282233bdf9f1c075787515097/reference_config/benchmarking/benchmark_targets/model_performance_reference.json)). `python experiments/tenstorrent/published_check.py` predicts the ones for a model Lamport ships, uncalibrated: Llama-3.1-8B-Instruct on p300x2 (TT-QuietBox 2, 4 chips, TP4). Each run sends all its prompts at once, so the prediction is a single batch, with no prompts arriving during decode. The weight format isn't stated, so both are shown. TPOT is 1000 / `tput_user`.
+
+| ISL/OSL, concurrency | TPOT measured (ms) | Lamport, BF16 weights | Lamport, BLOCKFP8 | TTFT measured (ms) | Lamport, BF16 weights |
+|---|---|---|---|---|---|
+| 128/128, 1 | 7.6 | 8.2 (+8%) | 4.7 (−39%) | 29 | 11 (−62%) |
+| 2048/128, 1 | 8.0 | 8.3 (+4%) | 4.8 (−40%) | 118 | 46 (−61%) |
+| 8192/128, 1 | 8.6 | 8.7 (+1%) | 5.2 (−40%) | 573 | 186 (−68%) |
+| 2048/128, 32 | 11.6 | 13.5 (+16%) | 10.0 (−14%) | 3434 | 753 (−78%) |
+
+If the weights are BF16, decode is within 1–16%. If they are BLOCKFP8, Lamport is about 1.6× optimistic at one user. Prefill is 2.6–4.6× optimistic either way. Tenstorrent publishes only a BLOCKFP8 compute peak, so Lamport prices BF16 matmuls at that peak, and its serving overhead (`t0`) is zero until calibrated. One model on one machine is not an accuracy figure. `lamport calibrate import --from tt-inference-server` ([#125](https://github.com/inferphysics/lamport/issues/125)) will turn these results into a corpus to fit.
 
 ## What we do and don't claim
 
