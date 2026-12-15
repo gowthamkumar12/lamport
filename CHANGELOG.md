@@ -2,6 +2,17 @@
 
 Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated by default in every release; public calibrations and their held-out errors are in the [accuracy statement](docs/accuracy.md).
 
+## Unreleased
+
+### Changed
+- **RNGD: the device is one PE** (#109). `furiosa-rngd8` now has 64 devices, 8 processing elements per card, so plans use Furiosa-LLM's tensor-parallel units directly. That allows TP 1, 2 or 4 inside one card and several replicas of a small model on one card. Per-PE figures are the chip's divided by 8, checked by `vendor_totals`. The card's 1.5 TB/s of HBM is one shared node of its 8 PEs. How the PEs share it, and the PE-to-PE link, are not published and are marked `assumed`. Plans and corpora for this machine that use card units must multiply TP by 8. `calibrate import --from furiosa-perf` does this itself.
+
+### Added
+- **`link_per_unit`** on a topology level: its bandwidth is one link per unit of the level below, shared by that unit's devices. A group crossing it all-reduces inside each unit first, then across units over that link, and EP all-to-all shares the link likewise (`cost-model.md` §6).
+- **Per-unit shared nodes,** `devices: {per: card}`: one copy per unit of a topology level, shared by that unit's devices.
+- Calibrating or sweeping a tier's read bandwidth (`calibrate fit`, `calibrate public`, `lamport size`) also scales the per-unit shared nodes that only that tier's path goes through. No other machine file has one, so results elsewhere are unchanged.
+- `experiments/rngd/published_check.py --hbm-split`: a sensitivity check that gives each PE a fixed eighth of its card's HBM bandwidth.
+
 ## 0.4.0 (2026-12-15)
 
 ### Added

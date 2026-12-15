@@ -130,7 +130,9 @@ impl<'m> MachineView<'m> {
         )))
     }
 
-    /// Devices of the plan that share a node.
+    /// Devices of the plan that share a node. A per-unit node (`devices: {per: card}`) is shared
+    /// by the devices of one unit; plans fill units innermost first, as [`Self::level_for`]
+    /// assumes, so a plan of `n` devices puts `min(n, devices per unit)` on each copy. O(levels).
     pub fn node_sharers(&self, node: &SharedNode, plan_devices: u32) -> f64 {
         match &node.devices {
             DeviceSet::All(_) => f64::from(plan_devices),
@@ -139,6 +141,64 @@ impl<'m> MachineView<'m> {
                 let n = d.len() as u32;
                 f64::from(n.min(plan_devices))
             }
+            DeviceSet::Per(p) => {
+                let per = self.m.devices_per(&p.per).unwrap_or(1);
+                #[allow(clippy::cast_precision_loss)]
+                let per = per as f64;
+                per.min(f64::from(plan_devices))
+            }
         }
     }
+
+    /// Where a group of `n` consecutive devices first crosses a `link_per_unit` level: the
+    /// devices of one unit below it `g`, the units the group spans `k = ceil(n / g)`, and the
+    /// `(α, β)` across those units, with β the link of one unit (`cost-model.md` §6). `None` if
+    /// the group crosses no such level; costs are then exactly the flat ones. O(levels).
+    ///
+    /// # Errors
+    /// If the group is larger than the machine.
+    pub fn unit_split(&self, n: u32) -> Result<Option<UnitSplit>, CostError> {
+        if n <= 1 {
+            return Ok(None);
+        }
+        let mut cum = 1u64;
+        for (i, lvl) in self.m.topology.iter().enumerate() {
+            if lvl.link_per_unit && cum < u64::from(n) && cum > 1 {
+                let g = u32::try_from(cum).unwrap_or(u32::MAX);
+                let k = n.div_ceil(g);
+                let (mut ucum, mut alpha, mut beta) = (1u64, 0.0_f64, f64::INFINITY);
+                for up in &self.m.topology[i..] {
+                    if up.devices > 1 {
+                        alpha = alpha.max(up.hop_ns.get() * 1e-9);
+                        beta = beta.min(up.bytes_per_s.get());
+                    }
+                    ucum *= u64::from(up.devices);
+                    if ucum >= u64::from(k) {
+                        return Ok(Some(UnitSplit { g, k, alpha, beta }));
+                    }
+                }
+                break;
+            }
+            cum *= u64::from(lvl.devices);
+            if cum >= u64::from(n) {
+                return Ok(None);
+            }
+        }
+        Err(CostError::Plan(format!(
+            "group of {n} devices exceeds the machine"
+        )))
+    }
+}
+
+/// A group split at a `link_per_unit` level ([`MachineView::unit_split`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitSplit {
+    /// Devices of one unit below the level (the inner group).
+    pub g: u32,
+    /// Units the group spans.
+    pub k: u32,
+    /// Hop latency across units, seconds.
+    pub alpha: f64,
+    /// Bandwidth of one unit's link, bytes/s per direction.
+    pub beta: f64,
 }

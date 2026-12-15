@@ -572,20 +572,41 @@ impl<'a> CostModel<'a> {
         let ep_moe = layer.moe.is_some() && plan.expert_parallel;
         let mut total = 0.0;
         if plan.tp > 1 {
-            let (alpha, beta) = self.mv.level_for(plan.tp)?;
             // One all-reduce after attention and one after a TP-sharded FFN (none with expert
             // parallelism, whose all-to-all is below); a half layer (attention-FFN
             // disaggregation) has only its own.
             let n = f64::from(u8::from(layer.has_attention()))
                 + f64::from(u8::from(layer.has_ffn() && !ep_moe));
-            total += n * allreduce(load.tokens * h * ab, plan.tp, alpha, beta);
+            let nbytes = load.tokens * h * ab;
+            // Across a link_per_unit level the all-reduce runs in two levels (§6): inside each
+            // unit of g devices, then across the k units over each unit's one link.
+            total += n * if let Some(u) = self.mv.unit_split(plan.tp)? {
+                let (a_in, b_in) = self.mv.level_for(u.g)?;
+                allreduce(nbytes, u.g, a_in, b_in) + allreduce(nbytes, u.k, u.alpha, u.beta)
+            } else {
+                let (alpha, beta) = self.mv.level_for(plan.tp)?;
+                allreduce(nbytes, plan.tp, alpha, beta)
+            };
         }
         if ep_moe {
             let ep = Self::ep_size(plan);
-            let (alpha, beta) = self.mv.level_for(ep)?;
             let busiest = Self::busiest_load(layer, plan, state)?;
-            let recv = load.ep_tokens * busiest * h * ab * f64::from(ep - 1) / f64::from(ep);
-            total += 2.0 * (alpha + recv / beta);
+            // Across a link_per_unit level the g devices of a unit send their traffic to other
+            // units over its one link, while traffic inside the unit runs over the inner links at
+            // the same time.
+            total += 2.0
+                * if let Some(u) = self.mv.unit_split(ep)? {
+                    let per_peer = load.ep_tokens * busiest * h * ab / f64::from(ep);
+                    let (a_in, b_in) = self.mv.level_for(u.g)?;
+                    let inside = a_in + per_peer * f64::from(u.g - 1) / b_in;
+                    let across = u.alpha + f64::from(u.g) * per_peer * f64::from(ep - u.g) / u.beta;
+                    inside.max(across)
+                } else {
+                    let (alpha, beta) = self.mv.level_for(ep)?;
+                    let recv =
+                        load.ep_tokens * busiest * h * ab * f64::from(ep - 1) / f64::from(ep);
+                    alpha + recv / beta
+                };
         }
         Ok(total)
     }

@@ -332,6 +332,12 @@ pub struct TopologyLevel {
     /// `bytes_per_s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_bytes_per_s: Option<BytesPerS>,
+    /// `bytes_per_s` is the link of one unit of the level below, shared by all its devices
+    /// (e.g. one PCIe link per card whose PEs are the devices). A tensor-parallel group that
+    /// spans this level all-reduces in two levels: inside each unit, then across units over
+    /// that one link (`cost-model.md` §6). Off by default: the bandwidth is per device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_per_unit: bool,
     /// Source of these figures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
@@ -345,6 +351,17 @@ pub enum DeviceSet {
     All(AllTag),
     /// Listed device indices.
     List(Vec<u32>),
+    /// One copy of the node per unit of a topology level, shared by that unit's devices
+    /// (written `{per: card}`), e.g. the HBM of a card whose PEs are the devices.
+    Per(PerUnit),
+}
+
+/// One copy of a shared node per unit of a topology level.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PerUnit {
+    /// Topology level name; each of its units has its own copy of the node.
+    pub per: String,
 }
 
 /// The literal `all`.

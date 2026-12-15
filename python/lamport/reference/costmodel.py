@@ -241,8 +241,48 @@ class MachineView:
         raise ValueError(f"group of {n} devices exceeds the machine ({cum})")
 
     def node_sharers(self, node: str, plan_devices: int) -> int:
+        """Devices of the plan sharing a node; a per-unit node (``{per: card}``) is shared by
+        one unit's devices, which plans fill innermost first."""
         devs = self.nodes[node]["devices"]
-        return plan_devices if devs == "all" else min(len(devs), plan_devices)
+        if devs == "all":
+            return plan_devices
+        if isinstance(devs, dict):
+            return min(self.devices_per(devs["per"]), plan_devices)
+        return min(len(devs), plan_devices)
+
+    def devices_per(self, level: str) -> int:
+        """Devices in one unit of the named topology level."""
+        n = 1
+        for lvl in self.m["topology"]:
+            n *= lvl["devices"]
+            if lvl["level"] == level:
+                return n
+        raise ValueError(f"{level!r} is not a topology level")
+
+    def unit_split(self, n: int) -> tuple[int, int, float, float] | None:
+        """``(g, k, alpha, beta)`` where a group of n devices first crosses a ``link_per_unit``
+        level: g devices per unit below it, k units spanned, and the hop latency and one unit's
+        link bandwidth across them (cost-model.md §6). None if it crosses no such level."""
+        if n <= 1:
+            return None
+        cum = 1
+        topo = self.m["topology"]
+        for i, lvl in enumerate(topo):
+            if lvl.get("link_per_unit") and 1 < cum < n:
+                g, k = cum, -(-n // cum)
+                ucum, alpha, beta = 1, 0.0, math.inf
+                for up in topo[i:]:
+                    if up["devices"] > 1:
+                        alpha = max(alpha, float(up["hop_ns"]) * 1e-9)
+                        beta = min(beta, float(up["bytes_per_s"]))
+                    ucum *= up["devices"]
+                    if ucum >= k:
+                        return g, k, alpha, beta
+                break
+            cum *= lvl["devices"]
+            if cum >= n:
+                return None
+        raise ValueError(f"group of {n} devices exceeds the machine")
 
 
 # --------------------------------------------------------------------------------------------
@@ -697,15 +737,32 @@ class CostModel:
         ep_moe = layer.moe is not None and plan.expert_parallel
         total = 0.0
         if plan.tp > 1:
-            alpha, beta = mv.level_for(plan.tp)
-            total += (1 if ep_moe else 2) * _allreduce(t_dev * h * ab, plan.tp, alpha, beta)
+            nbytes = t_dev * h * ab
+            split = mv.unit_split(plan.tp)
+            if split is not None:  # two levels across a link_per_unit level
+                g, k, a_out, b_out = split
+                a_in, b_in = mv.level_for(g)
+                ar = _allreduce(nbytes, g, a_in, b_in) + _allreduce(nbytes, k, a_out, b_out)
+            else:
+                alpha, beta = mv.level_for(plan.tp)
+                ar = _allreduce(nbytes, plan.tp, alpha, beta)
+            total += (1 if ep_moe else 2) * ar
         if ep_moe:
             ep = self._ep_size(plan)
-            alpha, beta = mv.level_for(ep)
             p = self._popularity(layer, state)
             load = max(sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p))
-            recv = t_ep * load * h * ab * (ep - 1) / ep
-            total += 2 * (alpha + recv / beta)
+            split = mv.unit_split(ep)
+            if split is not None:  # a unit's devices share its one link to other units
+                g, _, a_out, b_out = split
+                per_peer = t_ep * load * h * ab / ep
+                a_in, b_in = mv.level_for(g)
+                inside = a_in + per_peer * (g - 1) / b_in
+                across = a_out + g * per_peer * (ep - g) / b_out
+                total += 2 * max(inside, across)
+            else:
+                alpha, beta = mv.level_for(ep)
+                recv = t_ep * load * h * ab * (ep - 1) / ep
+                total += 2 * (alpha + recv / beta)
         return total
 
     def _layer_cost(

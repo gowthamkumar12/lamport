@@ -148,6 +148,13 @@ t_sync = Σ_ops  α_level · hops(alg) + bytes_msg / β_level · factor(alg)
 ```
 - EP all-to-all uses the **maximum** routed tokens over devices (skew).
 - The algorithm is chosen per level and message size.
+- **Devices smaller than their link (`link_per_unit`).** When a level's `bytes_per_s` is the one link of a unit below it, shared by that unit's devices (one PCIe link per RNGD card, whose 8 PEs are the devices; #109), a group of `n` devices that crosses the level splits into `k = ⌈n / g⌉` units of `g` devices:
+  ```
+  t_allreduce = allreduce(bytes, g, α_in, β_in) + allreduce(bytes, k, α_out, β_unit)
+  t_all2all   = max(α_in + per_peer · (g − 1) / β_in,  α_out + g · per_peer · (n − g) / β_unit)
+  ```
+  The reduce runs inside each unit first, then across units over each unit's one link. In the all-to-all, the `g` devices of a unit share their link for the traffic leaving it, while traffic inside the unit runs at the same time. `α_out` and `β_unit` are the slowest hop and link from that level out to the `k` units. A group inside one unit, or a machine with no such level, costs exactly as before.
+- **Per-unit shared nodes.** A shared node written `devices: {per: card}` has one copy per unit of that level, shared by the unit's devices (a card's HBM, shared by its PEs). Plans fill units innermost first, so `min(n, devices per unit)` devices share each copy. A calibrated or swept read bandwidth for a tier also scales the per-unit shared nodes that only that tier's path goes through, since they are the same memory. Other shared nodes (host DRAM behind PCIe) are separate resources and are not scaled.
 
 ## 7. Moves and contention
 - Transfers carry deadlines:

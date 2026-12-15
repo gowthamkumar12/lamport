@@ -359,9 +359,11 @@ def _calibrate_import(args: argparse.Namespace) -> int:
             raise SystemExit(f"calibrate import: --model-map takes HF_ID=DIR, not {item!r}")
         mapping[hf] = name
     try:
+        m = machine.load(root / "machines" / f"{args.machine}.yaml").data
         rows, skipped = importers.furiosa_perf(
             args.path, machine=args.machine, models=root / "models", model_map=mapping,
             weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+            per_card=importers.devices_per_card(m),
         )  # fmt: skip
     except ValueError as e:
         raise SystemExit(f"calibrate import: {e}") from e

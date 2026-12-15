@@ -15,6 +15,10 @@ Each point becomes three corpus rows, as for InferenceMAX (``public.py``):
 - median TTFT, which only its prefill stage reads (``--prefill``);
 - output throughput, for validation only.
 
+Layouts are in cards. On a machine whose device is smaller than a card (``furiosa-rngd8``, where
+the device is one of a card's 8 PEs), ``tp`` is multiplied by the devices per card
+(:func:`devices_per_card`), so a 4-card TP point becomes TP 32 in PEs, Furiosa-LLM's own unit.
+
 A record names a Hugging Face model (``furiosa-ai/Qwen3-32B-FP8``); it maps to a directory under
 ``models/`` by dropping the organisation, lower-casing and stripping precision and instruct
 suffixes (``qwen3-32b``), or by an explicit ``--model-map``. The weight format is taken from the
@@ -54,6 +58,17 @@ def model_dir(hf_id: str, models: Path, mapping: Mapping[str, str]) -> str:
     return name
 
 
+def devices_per_card(m: Mapping[str, Any]) -> int:
+    """Devices in one unit of the machine's ``card`` topology level (8 PEs on RNGD), or 1 if it
+    has none (the device is the card, as on GPU hosts)."""
+    n = 1
+    for lvl in m.get("topology", []):
+        n *= int(lvl["devices"])
+        if lvl["level"] == "card":
+            return n
+    return 1
+
+
 def _weight_format(hf_id: str) -> str:
     return "fp8" if re.search(r"fp8", hf_id, re.IGNORECASE) else "bf16"
 
@@ -73,11 +88,16 @@ def furiosa_perf(
     kv_format: str = "bf16",
     source_url: str = "",
     source_kind: str = "primary-vendor",
+    per_card: int = 1,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Corpus rows from furiosa-perf results directories (searched for ``record.json``).
 
-    Returns the rows and one line per record skipped, with the reason.
+    ``per_card`` is the target machine's devices per card (:func:`devices_per_card`): a record's
+    card-level ``tp`` becomes ``tp * per_card`` devices. Returns the rows and one line per record
+    skipped, with the reason.
     """
+    if per_card < 1:
+        raise ValueError("per_card must be >= 1")
     mapping = dict(model_map or {})
     files: list[Path] = []
     for raw in paths:
@@ -108,7 +128,8 @@ def furiosa_perf(
             continue
         hf_id = str(rec["model"])
         par = rec.get("parallel") or {}
-        tp = int(par.get("tp", rec.get("num_devices", 1)))
+        tp_cards = int(par.get("tp", rec.get("num_devices", 1)))
+        tp = tp_cards * per_card
         pp, dp = int(par.get("pp", 1)), int(par.get("dp", 1))
         version = str(rec.get("backend_version", ""))
         common = {
@@ -131,10 +152,11 @@ def furiosa_perf(
             "isl": int(isl),
             "osl": int(osl),
             "notes": f"furiosa-perf {rec.get('hardware')} x{rec.get('num_devices')} "
-            f"{rec.get('layout') or 'tp'} {engine} {version}; {hf_id}; KV format assumed",
+            f"{rec.get('layout') or 'tp'} {engine} {version}; {hf_id}; KV format assumed"
+            + (f"; TP {tp_cards} cards = {tp} devices" if per_card > 1 else ""),
         }
         base = re.sub(r"[^\w.-]+", "-", f"fp-{common['model']}-{rec.get('hardware')}-"
-                      f"{tp}x{pp}x{dp}-{version}-{f.parent.name}")  # fmt: skip
+                      f"{tp_cards}x{pp}x{dp}-{version}-{f.parent.name}")  # fmt: skip
         if base in seen:
             skipped.append(f"{where}: duplicate of an earlier record ({base})")
             continue
