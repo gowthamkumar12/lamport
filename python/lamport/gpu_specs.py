@@ -54,6 +54,11 @@ H100_NVL = "NVIDIA H100 NVL product brief PB-11773-001_v01, Table 2 (sparse halv
 H200_PAGE = "NVIDIA H200 product page (sparse halved; marked preliminary)"
 HGX_PAGE = "NVIDIA HGX B200 page and DGX B200 page, 8-GPU figures / 8 (sparse halved)"
 GB200_PAGE = "NVIDIA GB200 NVL72 page, Superchip figures / 2 (sparse halved)"
+GH200_BLOG = (
+    "NVIDIA blog 'NVIDIA Grace Hopper Superchip Architecture In-Depth': Hopper GPU with up to "
+    "96 GB HBM3 at up to 3000 GB/s; peak rates are the H100 SXM dense figures (H100 page, sparse "
+    "halved), which NVIDIA's GH200 pages do not restate per format"
+)
 A100_DS = "NVIDIA A100 datasheet (nvidia-a100-datasheet-us-nvidia-1758950-r4-web) p.1"
 L40S_PAGE = "NVIDIA L40S product page (dense column)"
 ADA_WP = "NVIDIA Ada GPU architecture whitepaper v2.1, appendices (FP32-accumulate rates)"
@@ -94,6 +99,11 @@ SPECS: dict[str, GpuSpec] = {
         8.0 * T, "hbm",
         {"bf16": 2250 * T, "fp16": 2250 * T, "fp8": 4500 * T, "fp4": 9000 * T}, _HOPPER_KV,
         900 * G, HGX_PAGE, "NVLink 5, 1.8 TB/s bidirectional (HGX page)"),
+    "NVIDIA GH200 480GB": GpuSpec(
+        3.0 * T, "hbm", {"bf16": 989.5 * T, "fp16": 989.5 * T, "fp8": 1979 * T}, _HOPPER_KV,
+        450 * G, GH200_BLOG,
+        "NVLink Switch System between superchips, a pair exchanges up to 900 GB/s "
+        "bidirectional (same blog); NVLink-C2C to Grace is 900 GB/s total, 450 GB/s per direction"),
     "NVIDIA GB200": GpuSpec(
         8.0 * T, "hbm",
         {"bf16": 2500 * T, "fp16": 2500 * T, "fp8": 5000 * T, "fp4": 10000 * T}, _HOPPER_KV,
