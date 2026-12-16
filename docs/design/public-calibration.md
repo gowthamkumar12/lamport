@@ -16,6 +16,8 @@ lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
 
 `--calibration public` (on `plan`, `size`, `pd`, `afd` and `report`) picks `calibrations/public/<machine>.<engine>.calib.yaml` from the machine file's name. The engine is the plan's first `--engine`, else vLLM; `public:<engine>` names it. Lamport prints that calibration's measured accuracy from `calibrations/public/index.json`, which `evaluate.py` writes alongside the files. A machine without a public calibration is refused, with the list of those that exist.
 
+`--json` prints the fit as JSON on stdout instead of text: each estimate with its 95% interval, the fitted and uncalibrated errors, and, when asked for, the held-out and prefill results (schema `calib-public-v1`). The calibration file is written either way.
+
 A public calibration describes **vLLM or SGLang as published**, on that GPU, over the corpus's models and versions. It isn't a calibration of your deployment: your own kit run (`lamport calibrate kit`/`fit`) always takes precedence.
 
 ## Why
@@ -253,6 +255,31 @@ lamport calibrate public rngd.yaml --machine furiosa-rngd8 --engine furiosa-llm 
 - **Formats.** The weight format is taken from the name (`FP8` or BF16) unless `--weights` is given. The KV-cache format is not in the records; `--kv` sets it (default BF16).
 - **Layouts.** Pipeline stages are kept: corpus points take `pp`. furiosa-perf counts layouts in cards; on a machine whose device is smaller than a card (`furiosa-rngd8`, one of 8 PEs), `tp` is multiplied by the devices per card, so a 4-card TP point becomes TP 32 in PEs, Furiosa-LLM's own unit (#109).
 - **Memory tier.** Public calibration reads weights from a machine's largest fast tier. On RNGD that is HBM, not the 256 MB of SRAM. The fitted bandwidth also scales the card's shared HBM node, which only that path goes through.
+
+## Importing tt-inference-server results
+
+Tenstorrent's [tt-inference-server](https://github.com/tenstorrent/tt-inference-server) publishes its benchmark results in `reference_config/benchmarking/benchmark_targets/model_performance_reference.json`. For each model and hardware key, the file lists sweep points (ISL, OSL, concurrency, prompt count) with targets. Some targets are `theoretical`, an analytical ceiling. Others are `measured`: what an implementation reached, which gates regressions. `lamport calibrate import --from tt-inference-server` turns the measured ones into a corpus (#125):
+
+```sh
+lamport calibrate import --from tt-inference-server model_performance_reference.json \
+  --machine tenstorrent-p300x2 --spec release_model_spec.json \
+  --source-url https://github.com/tenstorrent/tt-inference-server/blob/<commit>/reference_config/benchmarking/benchmark_targets/model_performance_reference.json \
+  -o tt-p300x2.yaml
+lamport calibrate public tt-p300x2.yaml --machine tenstorrent-p300x2 --engine vllm
+```
+
+- **Only measured entries.** `theoretical` targets are not measurements and are never read. Non-text tasks are skipped.
+- **Rows per point:**
+  - mean TPOT, as `1000 / tput_user` (the file's definition for vLLM), fitted;
+  - mean TTFT (`ttft_ms`), read only by `--prefill`;
+  - total throughput (`tput`), for validation.
+- **Hardware.** `--device` names the file's hardware key. Without it, the key is the one whose Lamport machine is `--machine` (`p300x2` → `tenstorrent-p300x2`, `p150x4` → `tenstorrent-p150x4`). Keys without a machine file, such as `blackhole_galaxy`, are not imported yet.
+- **Layout.** A run spans the whole device, so `tp = device_count / dp`. `dp` comes from `release_model_spec.json` (`--spec`): the matching `perf_reference` entry's `data_parallel`, else the spec's `vllm_args.data_parallel_size`. Without `--spec`, `dp` is 1.
+- **Single batches.** A point that sends at most as many prompts as its concurrency, or one request at a time, has no prompt arriving during decode. It is marked `single_batch`, and predicted that way ([Serving under load](#serving-under-load)).
+- **Formats.** The weight format isn't in the file: `--weights` sets it, and the default is BF16, marked assumed in each row's notes. The KV-cache format defaults to BF16 (`--kv`).
+- **Models.** As for furiosa-perf, a Hugging Face ID maps to `models/` by name, or by `--model-map`. Models Lamport doesn't support are skipped with the reason.
+
+**What it gives today.** At tt-inference-server `fb0c4be` (15 December 2026), 4 measured points are usable: Llama-3.1-8B-Instruct on p300x2. The other 29 measured p300x2 entries are models Lamport doesn't support yet, mostly Gemma 4 (16 points). A fit on the 4 points runs, but they come from one source. That leaves no held-out runs, and the hop latency and per-step overhead stay at their priors. It is a check, not a calibration to ship.
 
 ## Limits
 

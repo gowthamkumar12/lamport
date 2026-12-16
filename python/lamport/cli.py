@@ -270,18 +270,45 @@ def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
         limit = public.TTFT_MAX_CONCURRENCY
         raise SystemExit(f"calibrate public: --prefill needs TTFT points at concurrency <= "
                          f"{limit} for this machine and engine")  # fmt: skip
-    f2 = public.fit_points(root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx)
-    print(f"  prefill stage: {len(ttft)} TTFT points, decode held at the fit above")
-    for e in f2.estimates:
-        print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}")
-    print("  (t0, the serving overhead per request, is reported, not written)")
-    return f2
+    return public.fit_points(root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx)
+
+
+def _print_public_fit(
+    args: argparse.Namespace,
+    f: public.Fit,
+    *,
+    dropped: int,
+    loso: list[public.HeldOut] | None,
+    f2: public.Fit | None,
+    out: str,
+) -> None:
+    err = f.errors()
+    unc = [u / p.value - 1 for u, p in zip(f.uncalibrated, f.points, strict=True)]
+    print(
+        f"{args.machine} on {args.engine}: {len(f.points)} points from {f.sources} sources "
+        f"({dropped} that don't fit in memory left out)"
+    )
+    for e in f.estimates:
+        flag = "" if e.identified else "  (barely moved by the data: prior dominates)"
+        print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}{flag}")
+    med = sorted(abs(x) for x in err)[len(err) // 2]
+    med_u = sorted(abs(x) for x in unc)[len(unc) // 2]
+    print(f"  median |error|: {med:.1%} fitted, {med_u:.1%} uncalibrated (in sample)")
+    if loso is not None:
+        h = sorted(abs(x.error) for x in loso)
+        print(f"  median |error| on held-out sources: {h[len(h) // 2]:.1%}")
+    if f2 is not None:
+        print(f"  prefill stage: {len(f2.points)} TTFT points, decode held at the fit above")
+        for e in f2.estimates:
+            print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}")
+        print("  (t0, the serving overhead per request, is reported, not written)")
+    print(f"wrote {out}")
 
 
 def _calibrate_public_list(args: argparse.Namespace) -> int:
     if args.path:
         raise SystemExit("calibrate public --list: takes no corpus paths")
-    if args.machine or args.engine or args.output or args.prefill or args.held_out:
+    if args.machine or args.engine or args.output or args.prefill or args.held_out or args.json:
         raise SystemExit("calibrate public --list: cannot be combined with fitting options")
     directory = None if args.root is None else Path(args.root) / public.PUBLIC_DIR
     try:
@@ -318,39 +345,61 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     if not usable:
         raise SystemExit(f"calibrate public: no usable {args.engine} points for {args.machine}")
     f = public.fit_points(root, args.machine, usable, names)
-    err = f.errors()
-    unc = [u / p.value - 1 for u, p in zip(f.uncalibrated, usable, strict=True)]
-    print(
-        f"{args.machine} on {args.engine}: {len(usable)} points from {f.sources} sources "
-        f"({len(sel) - len(usable)} that don't fit in memory left out)"
-    )
-    for e in f.estimates:
-        flag = "" if e.identified else "  (barely moved by the data: prior dominates)"
-        print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}{flag}")
-    med = sorted(abs(x) for x in err)[len(err) // 2]
-    med_u = sorted(abs(x) for x in unc)[len(unc) // 2]
-    print(f"  median |error|: {med:.1%} fitted, {med_u:.1%} uncalibrated (in sample)")
-    if args.held_out:
-        loso = public.leave_one_source_out(root, args.machine, usable, names)
-        h = sorted(abs(x.error) for x in loso)
-        print(f"  median |error| on held-out sources: {h[len(h) // 2]:.1%}")
+    dropped = len(sel) - len(usable)
+    loso = public.leave_one_source_out(root, args.machine, usable, names) if args.held_out else None
     f2 = _fit_prefill(args, root, base, pts, f) if args.prefill else None
     doc = public.to_calibration(f, base, f2)
     out = args.output or f"{args.machine}.{args.engine}.calib.yaml"
     public.write_calibration(doc, out)
-    print(f"wrote {out}")
+    if args.json:
+        summary = public.fit_report(
+            f,
+            engine=args.engine,
+            dropped_infeasible=dropped,
+            held_out=loso,
+            prefill=f2,
+            output=out,
+            data_sha256=doc["data_sha256"],
+        )
+        print(json.dumps(summary, indent=2, allow_nan=False))
+    else:
+        _print_public_fit(args, f, dropped=dropped, loso=loso, f2=f2, out=out)
     return 0
+
+
+def _import_tt(
+    args: argparse.Namespace, root: Path, mfile: Path, mapping: dict[str, str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """``--from tt-inference-server``: one model_performance_reference.json, its hardware key
+    (``--device``, else the one whose Lamport machine is ``--machine``) and optional specs."""
+    from lamport import importers  # noqa: PLC0415
+
+    if len(args.path) != 1:
+        raise SystemExit("calibrate import: give one model_performance_reference.json")
+    device = args.device or next(
+        (k for k, v in importers.TT_DEVICES.items() if v == args.machine), None
+    )
+    if device is None:
+        raise SystemExit(f"calibrate import: name the file's hardware key for {args.machine} "
+                         "with --device")  # fmt: skip
+    devices = int(machine.load(mfile).data["device_count"])
+    return importers.tt_inference_server(
+        args.path[0], machine=args.machine, device=device, devices=devices,
+        models=root / "models", spec=args.spec, model_map=mapping,
+        weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+    )  # fmt: skip
 
 
 def _calibrate_import(args: argparse.Namespace) -> int:
     from lamport import importers  # noqa: PLC0415
 
-    if args.source != "furiosa-perf":
-        raise SystemExit("calibrate import: --from furiosa-perf is the supported format")
+    if args.source not in ("furiosa-perf", "tt-inference-server"):
+        raise SystemExit("calibrate import: --from furiosa-perf or tt-inference-server")
     if not args.path or not args.machine:
-        raise SystemExit("calibrate import: give results directories and --machine")
+        raise SystemExit("calibrate import: give the results and --machine")
     root = Path(args.root or ".")
-    if not (root / "machines" / f"{args.machine}.yaml").is_file():
+    mfile = root / "machines" / f"{args.machine}.yaml"
+    if not mfile.is_file():
         raise SystemExit(f"calibrate import: no machines/{args.machine}.yaml")
     mapping = {}
     for item in args.model_map or []:
@@ -360,11 +409,14 @@ def _calibrate_import(args: argparse.Namespace) -> int:
         mapping[hf] = name
     try:
         m = machine.load(root / "machines" / f"{args.machine}.yaml").data
-        rows, skipped = importers.furiosa_perf(
-            args.path, machine=args.machine, models=root / "models", model_map=mapping,
-            weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
-            per_card=importers.devices_per_card(m),
-        )  # fmt: skip
+        if args.source == "furiosa-perf":
+            rows, skipped = importers.furiosa_perf(
+                args.path, machine=args.machine, models=root / "models", model_map=mapping,
+                weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+                per_card=importers.devices_per_card(m),
+            )  # fmt: skip
+        else:
+            rows, skipped = _import_tt(args, root, mfile, mapping)
     except ValueError as e:
         raise SystemExit(f"calibrate import: {e}") from e
     for line in skipped:
@@ -372,8 +424,8 @@ def _calibrate_import(args: argparse.Namespace) -> int:
     if not rows:
         raise SystemExit("calibrate import: no valid fixed-length points found")
     header = (
-        f"# Imported from furiosa-perf by 'lamport calibrate import'; {len(rows)} rows.\n"
-        "# Mean TPOT is fitted; median TTFT only by --prefill; throughput validates.\n"
+        f"# Imported from {args.source} by 'lamport calibrate import'; {len(rows)} rows.\n"
+        "# TPOT is fitted; TTFT only by --prefill; throughput validates.\n"
     )
     text = header + json.dumps({"points": rows}, indent=1) + "\n"
     if args.output:
@@ -387,14 +439,30 @@ def _calibrate_import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_public_report_args(cal: argparse.ArgumentParser) -> None:
+    cal.add_argument("--held-out", action="store_true",
+                     help="public: also report leave-one-source-out error")  # fmt: skip
+    cal.add_argument(
+        "--json",
+        action="store_true",
+        help="public: print fit estimates, 95%% intervals and errors as JSON on stdout",
+    )
+
+
 def _add_import_args(cal: argparse.ArgumentParser) -> None:
     cal.add_argument("--root", default=None, help="public: repository root (machines/, models/)")
     cal.add_argument("--from", dest="source", default="furiosa-perf",
-                     help="import: results format (furiosa-perf)")  # fmt: skip
+                     help="import: results format (furiosa-perf, tt-inference-server)")  # fmt: skip
+    cal.add_argument("--device", default=None,
+                     help="import, tt-inference-server: hardware key, e.g. p300x2")  # fmt: skip
+    cal.add_argument("--spec", default=None,
+                     help="import, tt-inference-server: release_model_spec.json, for each run's "
+                     "data-parallel layout")  # fmt: skip
     cal.add_argument("--model-map", action="append", metavar="HF_ID=DIR",
                      help="import: models/ directory for a Hugging Face model ID")  # fmt: skip
     cal.add_argument("--weights", default=None,
-                     help="import: weight format (default from the model name)")  # fmt: skip
+                     help="import: weight format (default: from the model name for "
+                     "furiosa-perf, BF16 for tt-inference-server)")  # fmt: skip
     cal.add_argument("--kv", default="bf16", help="import: KV-cache format (not in the records)")
     cal.add_argument("--source-url", default=None, help="import: where the results are published")
 
@@ -402,6 +470,8 @@ def _add_import_args(cal: argparse.ArgumentParser) -> None:
 def _calibrate(args: argparse.Namespace) -> int:
     if args.action == "public":
         return _calibrate_public(args)
+    if args.json:
+        raise SystemExit(f"calibrate {args.action}: --json is only for 'calibrate public'")
     if args.action == "import":
         return _calibrate_import(args)
     if args.list:
@@ -1699,8 +1769,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="public: also fit prefill efficiency from TTFT (decode held); it beat "
         "the default on held-out data for B200 and MI300X/MI355X, not on H100/H200",
     )
-    cal.add_argument("--held-out", action="store_true",
-                     help="public: also report leave-one-source-out error")  # fmt: skip
+    _add_public_report_args(cal)
     _add_import_args(cal)
     cal.set_defaults(command="calibrate", func=_calibrate)
 
