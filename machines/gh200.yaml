@@ -20,7 +20,6 @@ device:
       write_bytes_per_s: 450GB/s
       duplex: full
       latency_ns: 800
-      via: [grace_lpddr5x]
       source: {ref: "NVIDIA Grace Hopper architecture blog: NVLink-C2C 900 GB/s total, 450 GB/s per direction; latency assumed", confidence: vendor_doc}
   tiers:
     - name: hbm
@@ -37,18 +36,16 @@ device:
       capacity_bytes: 480GB
       kv_formats: [bf16, fp8]
       uses: [weights, kv]
-      source: {ref: "NVIDIA GB200 NVL72 page lists up to 480 GB LPDDR5X per Grace; GH200 blog: up to 512 GB. The 480 GB part is used", confidence: vendor_doc}
+      source: {ref: "NVIDIA GH200 datasheet (linked from the GH200 product page): 480 GB LPDDR5X on the GH200 480GB part. The architecture blog says up to 512 GB; the 480 GB SKU is modelled", confidence: vendor_doc}
   compute:
     peak_flops_per_s: {bf16: 989.5e12, fp16: 989.5e12, fp8: 1979e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source: {ref: "Assumed equal to the H100 SXM dense figures (NVIDIA H100 page, sparse halved); NVIDIA's GH200 blog gives no per-format rates in the text. Efficiencies are defaults until calibrated", confidence: assumed}
 topology:
   - {level: node, devices: 1, bytes_per_s: 0, hop_ns: 0, source: {ref: "single superchip", confidence: measured}}
-shared_nodes:
-  - id: grace_lpddr5x
-    bytes_per_s: 546GB/s
-    devices: all
-    source: {ref: "NVIDIA Grace Hopper architecture blog: up to 546 GB/s LPDDR5X bandwidth", confidence: vendor_doc}
+# Grace LPDDR5X delivers up to 546 GB/s (NVIDIA Grace Hopper architecture blog), above the 450 GB/s
+# C2C limit per direction, so C2C binds first and no shared node is modelled.
+shared_nodes: []
 capabilities:
   hal_level: 0
   # Grace memory is GPU-addressable over coherent C2C, so decode may read weights and KV from it.

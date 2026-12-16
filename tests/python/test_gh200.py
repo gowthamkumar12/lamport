@@ -78,9 +78,10 @@ def test_plan_offloads_weights_to_lpddr5x() -> None:
 
 
 def test_small_model_still_uses_the_c2c_path() -> None:
-    """HBM and C2C are separate paths read in parallel, so even a model that fits in HBM puts
-    a share of its weights in LPDDR5X (near C2C / (HBM + C2C) = 450 / 3450 = 13%; the placer
-    reports 15% on the layers it offloads)."""
+    """Lamport's prediction, not GH200 or vLLM behaviour: the planner reads the HBM and C2C
+    paths in parallel, so it puts a share of weights in LPDDR5X even for a model that fits in
+    HBM (near C2C / (HBM + C2C) = 450 / 3450 = 13%; the placer reports 15% on offloaded layers).
+    A real engine such as vLLM would not place weights this way."""
     r = planner.plan(
         ROOT / "models" / "llama-3.1-8b",
         ROOT / "machines" / "gh200.yaml",

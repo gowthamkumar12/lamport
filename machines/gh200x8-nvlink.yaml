@@ -1,8 +1,9 @@
-# Eight GH200 Grace Hopper Superchips joined by the NVLink Switch System (issue #1).
-# Per superchip: see machines/gh200.yaml. A superchip pair exchanges data at up to 900 GB/s.
+# An 8-superchip slice of the NVIDIA NVLink Switch System for GH200 (documented up to 256
+# superchips), not a shipping 8x GH200 product (issue #1). Per superchip: see machines/gh200.yaml.
+# NVLink between superchips is 450 GB/s per direction, as in h100x8-nvlink.
 schema: machine-v1
 name: gh200x8-nvlink
-description: "8x GH200 (96GB HBM3 + 480GB LPDDR5X each), NVLink 4 through NVLink Switch"
+description: "8-superchip slice of the GH200 NVLink Switch System (96GB HBM3 + 480GB LPDDR5X each)"
 cost_kind: layerwise
 device_count: 8
 device:
@@ -32,7 +33,7 @@ device:
       capacity_bytes: 480GB
       kv_formats: [bf16, fp8]
       uses: [weights, kv]
-      source: {ref: "NVIDIA GB200 NVL72 page lists up to 480 GB LPDDR5X per Grace; GH200 blog: up to 512 GB", confidence: vendor_doc}
+      source: {ref: "NVIDIA GH200 datasheet (linked from the GH200 product page): 480 GB LPDDR5X on the GH200 480GB part. The architecture blog says up to 512 GB; the 480 GB SKU is modelled", confidence: vendor_doc}
   compute:
     peak_flops_per_s: {bf16: 989.5e12, fp16: 989.5e12, fp8: 1979e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
@@ -43,8 +44,8 @@ topology:
     bytes_per_s: 450GB/s
     hop_ns: 2000
     source: {ref: "NVIDIA Grace Hopper architecture blog: NVLink Switch System, a superchip pair exchanges up to 900 GB/s (bidirectional, halved here); hop latency assumed", confidence: vendor_doc}
-# Each superchip has its own Grace memory (546 GB/s) behind its own C2C link (450 GB/s per
-# direction), so no node is shared between devices.
+# Same as gh200.yaml: Grace memory (546 GB/s) is above the per-direction C2C limit (450 GB/s),
+# so C2C binds and no shared node is modelled.
 shared_nodes: []
 capabilities:
   hal_level: 0
